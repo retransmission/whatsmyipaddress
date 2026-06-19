@@ -6,21 +6,17 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-set(LISTEN_PORT "8080" CACHE STRING "TCP port compiled into the server binary")
+set(CXXOPTS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CXXOPTS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CXXOPTS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 
-if(NOT LISTEN_PORT MATCHES "^[0-9]+$")
-    message(FATAL_ERROR "LISTEN_PORT must be a numeric value")
-endif()
-
-if(LISTEN_PORT LESS 1 OR LISTEN_PORT GREATER 65535)
-    message(FATAL_ERROR "LISTEN_PORT must be between 1 and 65535")
-endif()
+add_subdirectory(external/cxxopts)
 
 add_executable(whatsmyip
     src/main.cpp
 )
 
-target_compile_definitions(whatsmyip PRIVATE LISTEN_PORT=${LISTEN_PORT})
+target_link_libraries(whatsmyip PRIVATE cxxopts::cxxopts)
 
 if(MSVC)
     target_compile_options(whatsmyip PRIVATE /W4 /permissive-)

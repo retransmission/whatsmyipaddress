@@ -1,24 +1,27 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+
+#include <cxxopts.hpp>
 
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#ifndef LISTEN_PORT
-#define LISTEN_PORT 8080
-#endif
-
-static_assert(LISTEN_PORT > 0 && LISTEN_PORT <= 65535, "LISTEN_PORT must be in [1, 65535]");
-
 enum class IpVersion {
     v4,
     v6,
+};
+
+struct ProgramOptions {
+    IpVersion version;
+    uint16_t port;
 };
 
 [[noreturn]] void die(const char* action, int fd_to_close = -1) {
@@ -29,53 +32,54 @@ enum class IpVersion {
     std::exit(EXIT_FAILURE);
 }
 
-void print_usage(std::string_view program) {
-    std::cout << "Usage: " << program << " [--ip-version 4|6]\\n"
-              << "  --ip-version 4   return peer IPv4 address (default)\\n"
-              << "  --ip-version 6   return peer IPv6 address\\n";
-}
+[[nodiscard]] ProgramOptions parse_options(int argc, char* argv[]) {
+    cxxopts::Options options(argv[0], "Tiny TCP server that returns the remote peer IP address");
 
-[[nodiscard]] IpVersion parse_ip_version(int argc, char* argv[]) {
-    IpVersion version = IpVersion::v4;
+    options.add_options()
+        ("i,ip-version", "Peer IP version to return: 4/ipv4 or 6/ipv6",
+         cxxopts::value<std::string>()->default_value("4"))
+        ("p,port", "TCP port to listen on (1-65535)",
+         cxxopts::value<int>()->default_value("8080"))
+        ("h,help", "Print usage");
 
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg(argv[i]);
+    try {
+        const auto result = options.parse(argc, argv);
 
-        if (arg == "-h" || arg == "--help") {
-            print_usage(argv[0]);
+        if (result.count("help") > 0) {
+            std::cout << options.help() << '\n';
             std::exit(EXIT_SUCCESS);
         }
 
-        std::string_view value;
-        if (arg == "--ip-version") {
-            if (i + 1 >= argc) {
-                std::cerr << "Missing value for --ip-version\\n";
-                print_usage(argv[0]);
-                std::exit(EXIT_FAILURE);
-            }
-            value = argv[++i];
-        } else if (arg.rfind("--ip-version=", 0) == 0) {
-            value = arg.substr(std::string_view("--ip-version=").size());
-        } else {
-            std::cerr << "Unknown argument: " << arg << "\\n";
-            print_usage(argv[0]);
-            std::exit(EXIT_FAILURE);
-        }
-
-        if (value == "4" || value == "ipv4") {
+        const std::string ip_version = result["ip-version"].as<std::string>();
+        IpVersion version;
+        if (ip_version == "4" || ip_version == "ipv4") {
             version = IpVersion::v4;
-        } else if (value == "6" || value == "ipv6") {
+        } else if (ip_version == "6" || ip_version == "ipv6") {
             version = IpVersion::v6;
         } else {
-            std::cerr << "Invalid --ip-version value: " << value << " (expected 4 or 6)\\n";
+            std::cerr << "Invalid --ip-version value: " << ip_version
+                      << " (expected 4/ipv4 or 6/ipv6)\n\n"
+                      << options.help() << '\n';
             std::exit(EXIT_FAILURE);
         }
-    }
 
-    return version;
+        const int port_value = result["port"].as<int>();
+        if (port_value < 1 || port_value > 65535) {
+            std::cerr << "Invalid --port value: " << port_value
+                      << " (expected 1-65535)\n\n"
+                      << options.help() << '\n';
+            std::exit(EXIT_FAILURE);
+        }
+
+        return ProgramOptions{version, static_cast<uint16_t>(port_value)};
+    } catch (const cxxopts::exceptions::exception& ex) {
+        std::cerr << "Argument error: " << ex.what() << "\n\n"
+                  << options.help() << '\n';
+        std::exit(EXIT_FAILURE);
+    }
 }
 
-[[nodiscard]] int create_listening_socket(IpVersion version) {
+[[nodiscard]] int create_listening_socket(IpVersion version, uint16_t listen_port) {
     const int domain = (version == IpVersion::v4) ? AF_INET : AF_INET6;
     const int listen_fd = ::socket(domain, SOCK_STREAM, 0);
     if (listen_fd < 0) {
@@ -97,7 +101,7 @@ void print_usage(std::string_view program) {
     if (version == IpVersion::v4) {
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<uint16_t>(LISTEN_PORT));
+        addr.sin_port = htons(listen_port);
         addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
         if (::bind(listen_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
@@ -106,7 +110,7 @@ void print_usage(std::string_view program) {
     } else {
         sockaddr_in6 addr{};
         addr.sin6_family = AF_INET6;
-        addr.sin6_port = htons(static_cast<uint16_t>(LISTEN_PORT));
+        addr.sin6_port = htons(listen_port);
         addr.sin6_addr = in6addr_any;
 
         if (::bind(listen_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
@@ -172,11 +176,12 @@ void print_usage(std::string_view program) {
 int main(int argc, char* argv[]) {
     (void)::signal(SIGPIPE, SIG_IGN);
 
-    const IpVersion version = parse_ip_version(argc, argv);
-    const int listen_fd = create_listening_socket(version);
+    const ProgramOptions options = parse_options(argc, argv);
+    const int listen_fd = create_listening_socket(options.version, options.port);
 
-    std::cout << "Listening on port " << LISTEN_PORT << " and returning "
-              << ((version == IpVersion::v4) ? "IPv4" : "IPv6") << " peer addresses\\n";
+    std::cout << "Listening on port " << options.port << " and returning "
+              << ((options.version == IpVersion::v4) ? "IPv4" : "IPv6")
+              << " peer addresses\n";
 
     while (true) {
         sockaddr_storage peer{};
