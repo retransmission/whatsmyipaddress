@@ -50,14 +50,23 @@ For IPv6, use `--ip-version 6` and typically `--bind-address ::1`.
 ### Why `--trust-x-forwarded-for-from-loopback`?
 
 When the server is behind a local reverse proxy (for example Caddy on the same host),
-the direct TCP peer is usually loopback. With this flag enabled, the server accepts
-`X-Forwarded-For` only when the direct peer is loopback and uses the first forwarded
-IP value as the response when it matches the configured IP version.
+the direct TCP peer is loopback. With this flag enabled, a request from loopback is
+answered from `X-Forwarded-For` and never with the proxy's own address. The server
+uses the last entry of the last `X-Forwarded-For` header, which is the one the proxy
+wrote, and replies `400 Bad Request` if that is not an address of the configured IP
+version. The header is ignored when the direct peer is not loopback.
+
+The proxy must put the client's address last. Caddy and nginx
+(`$proxy_add_x_forwarded_for`) do.
 
 ## Behavior
 
 For each incoming connection, the server returns one line containing the
-detected peer IP address and then closes that connection.
+detected peer IP address and then closes that connection. It handles one
+connection at a time.
 
 - Raw mode: writes plain text directly on the TCP stream.
-- HTTP mode: returns `HTTP/1.1 200 OK` with a text/plain body.
+- HTTP mode: returns `HTTP/1.1 200 OK` with a text/plain body. The request line
+  and headers must arrive within 500 ms and fit in 16 KiB; otherwise the reply
+  is `408` or `431`. On Linux a connection that has sent nothing yet waits in
+  the kernel and holds up nobody.
